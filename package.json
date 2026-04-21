@@ -1,28 +1,20 @@
 {
-  "name": "moneysplit",
-  "version": "0.1.0",
+  "name": "moneysplit-monorepo",
   "private": true,
+  "version": "0.2.0",
+  "workspaces": [
+    "client"
+  ],
   "scripts": {
-    "dev": "next dev",
-    "build": "next build",
-    "start": "next start",
-    "lint": "eslint"
-  },
-  "dependencies": {
-    "lucide-react": "^0.561.0",
-    "next": "16.0.10",
-    "react": "19.2.1",
-    "react-dom": "19.2.1"
+    "install:client": "npm --workspace client install",
+    "install:server": "cd server && python3 -m venv .venv && . .venv/bin/activate && pip install -r requirements.txt",
+    "dev": "concurrently -k -n server,client -c cyan,magenta \"npm:dev:server\" \"npm:dev:client\"",
+    "dev:client": "npm --workspace client run dev",
+    "dev:server": "cd server && . .venv/bin/activate && uvicorn app.main:app --reload --host 0.0.0.0 --port 4000",
+    "build:client": "npm --workspace client run build",
+    "lint:client": "npm --workspace client run lint"
   },
   "devDependencies": {
-    "@tailwindcss/postcss": "^4",
-    "@types/node": "^20",
-    "@types/react": "^19",
-    "@types/react-dom": "^19",
-    "babel-plugin-react-compiler": "1.0.0",
-    "eslint": "^9",
-    "eslint-config-next": "16.0.10",
-    "tailwindcss": "^4",
-    "typescript": "^5"
+    "concurrently": "^9.1.0"
   }
 }

@@ -1,0 +1,608 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>MoneySplit · 預覽版</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            brand: {
+              50: '#ecfdf5', 100: '#d1fae5', 200: '#a7f3d0',
+              300: '#6ee7b7', 400: '#34d399', 500: '#10b981',
+              600: '#059669', 700: '#047857'
+            }
+          }
+        }
+      }
+    }
+  </script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700&display=swap" rel="stylesheet" />
+  <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <style>
+    body { font-family: 'Noto Sans TC', system-ui, sans-serif; background:#f3f4f6; }
+    .no-scrollbar::-webkit-scrollbar { display:none; }
+    .no-scrollbar { scrollbar-width:none; -ms-overflow-style:none; }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+  <script type="text/babel" data-presets="react">
+    const { useState, useMemo, useEffect } = React;
+
+    // ---- 分帳演算法 ----
+    const computeBalances = (members, expenses) => {
+      const b = {};
+      members.forEach(m => b[m.id] = 0);
+      expenses.forEach(e => {
+        if (b[e.payerId] !== undefined) b[e.payerId] += e.amount;
+        e.shares.forEach(s => { if (b[s.memberId] !== undefined) b[s.memberId] -= s.amount; });
+      });
+      Object.keys(b).forEach(k => b[k] = Math.round(b[k]*100)/100);
+      return b;
+    };
+    const settle = (balances) => {
+      const debtors=[], creditors=[];
+      Object.entries(balances).forEach(([id,a]) => {
+        if (a < -0.009) debtors.push({id, amount:-a});
+        else if (a > 0.009) creditors.push({id, amount:a});
+      });
+      debtors.sort((a,b)=>b.amount-a.amount);
+      creditors.sort((a,b)=>b.amount-a.amount);
+      const r=[]; let i=0,j=0;
+      while(i<debtors.length && j<creditors.length){
+        const p = Math.min(debtors[i].amount, creditors[j].amount);
+        const amt = Math.round(p*100)/100;
+        if (amt>0) r.push({fromId:debtors[i].id, toId:creditors[j].id, amount:amt});
+        debtors[i].amount -= p; creditors[j].amount -= p;
+        if (debtors[i].amount<0.009) i++;
+        if (creditors[j].amount<0.009) j++;
+      }
+      return r;
+    };
+
+    // ---- 常量 ----
+    const categoryMeta = {
+      food:{label:'餐飲',emoji:'🍱',color:'#f59e0b'},
+      transport:{label:'交通',emoji:'🚗',color:'#3b82f6'},
+      lodging:{label:'住宿',emoji:'🏨',color:'#8b5cf6'},
+      entertainment:{label:'娛樂',emoji:'🎬',color:'#ec4899'},
+      shopping:{label:'購物',emoji:'🛍️',color:'#14b8a6'},
+      other:{label:'其他',emoji:'📦',color:'#64748b'},
+    };
+    const avatarUrl = (seed) => `https://api.dicebear.com/7.x/avataaars/svg?seed=${encodeURIComponent(seed)}`;
+    const formatNT = (n) => {
+      const s = n<0?'-':''; const a = Math.abs(n);
+      return `${s}NT$ ${a.toLocaleString('zh-TW',{minimumFractionDigits:0,maximumFractionDigits:2})}`;
+    };
+    const uid = () => Math.random().toString(36).slice(2,10);
+
+    // ---- 預設資料 ----
+    const initMembers = [
+      {id:'m1',name:'我',avatarSeed:'me'},
+      {id:'m2',name:'小明',avatarSeed:'ming'},
+      {id:'m3',name:'小華',avatarSeed:'hua'},
+      {id:'m4',name:'小美',avatarSeed:'mei'},
+    ];
+    const today = new Date().toISOString().slice(0,10);
+    const yesterday = new Date(Date.now()-86400000).toISOString().slice(0,10);
+    const initExpenses = [
+      {id:'e1',title:'高鐵車票',amount:4400,category:'transport',payerId:'m1',date:yesterday,
+       shares:initMembers.map(m=>({memberId:m.id,amount:1100})),splitMethod:'equal',note:'台北→高雄'},
+      {id:'e2',title:'晚餐 - 海港餐廳',amount:3200,category:'food',payerId:'m2',date:today,
+       shares:initMembers.map(m=>({memberId:m.id,amount:800})),splitMethod:'equal',note:'4人合菜'},
+      {id:'e3',title:'民宿訂房',amount:6000,category:'lodging',payerId:'m3',date:today,
+       shares:initMembers.map(m=>({memberId:m.id,amount:1500})),splitMethod:'equal',note:'兩晚'},
+    ];
+
+    // ---- Icon ----
+    const Icon = ({path, size=20}) => (
+      <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24"
+           fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <path d={path}/>
+      </svg>
+    );
+    const Users = (p) => <Icon {...p} path="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2 M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8 M23 21v-2a4 4 0 0 0-3-3.87 M16 3.13a4 4 0 0 1 0 7.75"/>;
+    const FileText = (p) => <Icon {...p} path="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z M14 2v6h6 M16 13H8 M16 17H8 M10 9H8"/>;
+    const SearchI = (p) => <Icon {...p} path="M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16z M21 21l-4.35-4.35"/>;
+    const Pie = (p) => <Icon {...p} path="M21.21 15.89A10 10 0 1 1 8 2.83 M22 12A10 10 0 0 0 12 2v10z"/>;
+    const Wallet = (p) => <Icon {...p} path="M21 12V7H5a2 2 0 0 1 0-4h14v4 M3 5v14a2 2 0 0 0 2 2h16v-5 M18 12a2 2 0 0 0 0 4h4v-4z"/>;
+    const SettingsI = (p) => <Icon {...p} path="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0z"/>;
+    const Plus = (p) => <Icon {...p} path="M12 5v14 M5 12h14"/>;
+    const Sparkles = (p) => <Icon {...p} path="M12 3l1.9 5.8L20 10l-5.8 1.9L12 18l-1.9-5.8L4 10l5.8-2.1z M5 3v4 M3 5h4 M19 17v4 M17 19h4"/>;
+    const ArrowLeft = (p) => <Icon {...p} path="M19 12H5 M12 19l-7-7 7-7"/>;
+    const ArrowRight = (p) => <Icon {...p} path="M5 12h14 M12 5l7 7-7 7"/>;
+    const Trash = (p) => <Icon {...p} path="M3 6h18 M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>;
+    const Copy = (p) => <Icon {...p} path="M20 9h-9a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2v-9a2 2 0 0 0-2-2z M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>;
+    const X = (p) => <Icon {...p} path="M18 6L6 18 M6 6l12 12"/>;
+
+    // ---- AppShell ----
+    const AppShell = ({title, onBack, right, children}) => (
+      <div className="min-h-screen bg-gray-50">
+        <div className="w-full bg-white relative min-h-screen flex flex-col">
+          <header className="bg-brand-400 text-white px-4 py-3 flex justify-between items-center sticky top-0 z-40 shadow">
+            {onBack ? (
+              <button onClick={onBack} className="flex items-center gap-1 hover:bg-brand-500/30 px-2 py-1 rounded">
+                <ArrowLeft size={20} /><span className="text-sm">返回</span>
+              </button>
+            ) : <div className="w-8 h-8 flex flex-col justify-center gap-1">
+                  <span className="block w-5 h-0.5 bg-white"></span>
+                  <span className="block w-5 h-0.5 bg-white"></span>
+                  <span className="block w-5 h-0.5 bg-white"></span>
+                </div>}
+            <h1 className="font-medium text-base truncate max-w-[60%]">{title}</h1>
+            {right ?? <div className="w-8 h-8 rounded-full bg-brand-600 overflow-hidden border-2 border-white">
+              <img src={avatarUrl('me')} className="w-full h-full" alt=""/>
+            </div>}
+          </header>
+          {children}
+        </div>
+      </div>
+    );
+
+    // ---- Home ----
+    const Home = ({group, nav}) => {
+      const balances = computeBalances(group.members, group.expenses);
+      const my = balances[group.members[0]?.id] ?? 0;
+      const menu = [
+        {icon:<Users/>, label:`${group.members.length} 位成員`, page:'members'},
+        {icon:<FileText/>, label:'結算', page:'settlement'},
+        {icon:<SearchI/>, label:'搜尋', page:'search'},
+        {icon:<Pie/>, label:'統計', page:'stats'},
+        {icon:<Wallet/>, label:'債務', page:'settlement'},
+        {icon:<SettingsI/>, label:'設定', page:'settings'},
+      ];
+      return (
+        <AppShell title={group.name}>
+          <main className="flex-1 overflow-y-auto pb-32 no-scrollbar">
+            <div className="relative w-full h-44 overflow-hidden">
+              <div className="absolute inset-0 bg-gradient-to-br from-brand-300 via-brand-400 to-emerald-600" />
+              <img src="https://images.unsplash.com/photo-1506744038136-46273834b3fb?auto=format&fit=crop&w=800&q=70"
+                   className="w-full h-full object-cover opacity-70 mix-blend-overlay" alt=""/>
+              <div className="absolute top-3 left-3 right-3 bg-white/95 backdrop-blur p-3 rounded-xl text-xs text-gray-700 shadow">
+                {group.announcement}
+              </div>
+              <div className="absolute bottom-3 left-3 right-3 bg-white rounded-xl shadow px-4 py-3">
+                <p className="text-xs text-gray-500">我目前的狀況</p>
+                <p className={`text-lg font-semibold ${my>=0?'text-brand-600':'text-rose-500'}`}>
+                  {my>=0?'別人共欠我 ':'我共欠別人 '}{formatNT(Math.abs(my))}
+                </p>
+              </div>
+            </div>
+            <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 px-4 py-4 bg-white max-w-5xl mx-auto w-full">
+              {menu.map((m,i)=>(
+                <button key={i} onClick={()=>nav(m.page)}
+                  className="flex flex-col items-center gap-1.5 py-3 rounded-lg hover:bg-brand-50 group">
+                  <div className="p-3 bg-brand-50 group-hover:bg-brand-100 rounded-full text-brand-600">{m.icon}</div>
+                  <span className="text-xs text-gray-600">{m.label}</span>
+                </button>
+              ))}
+            </div>
+            <div className="h-2 bg-gray-100" />
+            <section className="max-w-5xl mx-auto w-full">
+              <div className="px-4 pt-4 pb-2 flex justify-between">
+                <h2 className="text-sm font-medium text-gray-700">支出紀錄</h2>
+                <span className="text-xs text-gray-400">共 {group.expenses.length} 筆</span>
+              </div>
+              {group.expenses.map(e => {
+                const payer = group.members.find(m=>m.id===e.payerId);
+                const meta = categoryMeta[e.category];
+                return (
+                  <button key={e.id} onClick={()=>nav('expense:'+e.id)}
+                    className="w-full text-left flex gap-3 px-4 py-3 hover:bg-gray-50 border-b border-gray-100">
+                    <div className="w-11 h-11 rounded-full flex items-center justify-center text-xl shrink-0"
+                         style={{backgroundColor:meta.color+'22'}}>{meta.emoji}</div>
+                    <div className="flex-1">
+                      <div className="flex justify-between">
+                        <p className="font-medium text-gray-800">{e.title}</p>
+                        <span className="text-brand-600 font-semibold">{formatNT(e.amount)}</span>
+                      </div>
+                      <div className="flex justify-between text-xs text-gray-500 mt-0.5">
+                        <span>{payer?.name} 付款 · {meta.label}</span>
+                        <span>{e.date.slice(5)}</span>
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </section>
+          </main>
+          <div className="fixed bottom-6 left-0 right-0 flex justify-center items-center gap-4 pointer-events-none z-30">
+            <button onClick={()=>nav('stats')}
+              className="pointer-events-auto w-12 h-12 bg-indigo-500 rounded-full flex items-center justify-center text-white shadow-lg hover:scale-105">
+              <Sparkles size={20}/>
+            </button>
+            <button onClick={()=>nav('expense:new')}
+              className="pointer-events-auto w-16 h-16 bg-brand-400 rounded-full flex items-center justify-center text-white shadow-2xl hover:bg-brand-500 hover:scale-105 border-4 border-white">
+              <Plus size={32}/>
+            </button>
+            <button onClick={()=>nav('settlement')}
+              className="pointer-events-auto w-12 h-12 bg-amber-500 rounded-full flex items-center justify-center text-white shadow-lg hover:scale-105">
+              <Wallet size={20}/>
+            </button>
+          </div>
+        </AppShell>
+      );
+    };
+
+    // ---- Members ----
+    const Members = ({group, setGroup, nav}) => {
+      const addMember = () => {
+        const m = {id:uid(), name:`成員 ${group.members.length+1}`, avatarSeed:uid()};
+        setGroup({...group, members:[...group.members, m]});
+      };
+      const removeMember = (id) => {
+        if (!confirm('確定移除此成員？')) return;
+        setGroup({...group,
+          members:group.members.filter(m=>m.id!==id),
+          expenses:group.expenses.filter(e=>e.payerId!==id && !e.shares.some(s=>s.memberId===id))
+        });
+      };
+      const rename = (id, name) => {
+        setGroup({...group, members:group.members.map(m=>m.id===id?{...m,name}:m)});
+      };
+      return (
+        <AppShell title="群組成員" onBack={()=>nav('home')}>
+          <main className="flex-1 p-4 overflow-y-auto pb-24">
+            <div className="bg-brand-50 p-4 rounded-xl mb-6 border border-brand-100">
+              <h2 className="text-gray-700 font-medium mb-1">
+                {group.name} 群組人數：{group.members.length} 人
+              </h2>
+              <p className="text-xs text-gray-500 mb-3">新增成員空位並儲存後，將分享連結傳給其他成員加入：</p>
+              <div className="flex justify-end">
+                <button onClick={()=>{navigator.clipboard?.writeText(window.location.href); alert('連結已複製！');}}
+                  className="flex items-center gap-1 text-brand-700 border border-brand-600 rounded px-3 py-1.5 text-xs hover:bg-brand-100 bg-white">
+                  <Copy size={14}/> 複製群組連結
+                </button>
+              </div>
+            </div>
+            <div className="space-y-3">
+              {group.members.map((m,i) => (
+                <div key={m.id} className="flex items-center gap-2">
+                  <img src={avatarUrl(m.avatarSeed)} className="w-10 h-10 rounded-full border" alt=""/>
+                  <input defaultValue={m.name} onBlur={(e)=>e.target.value.trim() && rename(m.id, e.target.value.trim())}
+                    className="flex-1 border border-gray-300 rounded px-3 py-2 text-sm focus:outline-none focus:border-brand-500"/>
+                  <span className="h-9 border border-gray-300 rounded px-2 flex items-center text-gray-500 text-xs bg-gray-50">可編輯</span>
+                  {i>0 && (
+                    <button onClick={()=>removeMember(m.id)} className="text-rose-400 hover:text-rose-600 p-1">
+                      <Trash size={18}/>
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+            <button onClick={addMember}
+              className="mt-6 w-full bg-brand-400 text-white py-3 rounded-lg font-medium hover:bg-brand-500 flex items-center justify-center gap-2">
+              <Plus size={18}/> 新增成員
+            </button>
+          </main>
+        </AppShell>
+      );
+    };
+
+    // ---- Settlement ----
+    const Settlement = ({group, nav}) => {
+      const balances = computeBalances(group.members, group.expenses);
+      const transfers = settle(balances);
+      const byId = (id) => group.members.find(m=>m.id===id);
+      const total = group.expenses.reduce((s,e)=>s+e.amount,0);
+      return (
+        <AppShell title="結算 / 債務" onBack={()=>nav('home')}>
+          <main className="flex-1 overflow-y-auto bg-gray-50 pb-10">
+            <div className="m-4 p-4 bg-white rounded-2xl shadow-sm">
+              <p className="text-xs text-gray-500">{group.name} 總支出</p>
+              <p className="text-2xl font-bold text-brand-600 mt-1">{formatNT(total)}</p>
+              <p className="text-xs text-gray-500 mt-1">共 {group.expenses.length} 筆 · {group.members.length} 位成員</p>
+            </div>
+            <section className="bg-white">
+              <h3 className="px-4 pt-4 pb-2 text-sm font-medium text-gray-700">每人狀況</h3>
+              <div className="divide-y divide-gray-100">
+                {group.members.map(m => {
+                  const b = balances[m.id] ?? 0;
+                  return (
+                    <div key={m.id} className="flex items-center gap-3 px-4 py-3">
+                      <img src={avatarUrl(m.avatarSeed)} className="w-10 h-10 rounded-full" alt=""/>
+                      <span className="flex-1 text-gray-700">{m.name}</span>
+                      <span className={`font-medium ${b>0?'text-brand-600':b<0?'text-rose-500':'text-gray-400'}`}>
+                        {b>0?'＋':''}{formatNT(b)}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+            <section className="mt-2 bg-white">
+              <h3 className="px-4 pt-4 pb-2 text-sm font-medium text-gray-700">
+                建議轉帳（最少 {transfers.length} 筆即可結清）
+              </h3>
+              {transfers.length===0 ? (
+                <div className="px-4 py-10 text-center text-gray-400 text-sm">已經結清囉 🎉</div>
+              ) : transfers.map((t,i) => {
+                const f = byId(t.fromId), to=byId(t.toId);
+                return (
+                  <div key={i} className="flex items-center gap-3 px-4 py-3 border-b border-gray-100">
+                    <img src={avatarUrl(f?.avatarSeed||'')} className="w-9 h-9 rounded-full" alt=""/>
+                    <span className="text-sm font-medium">{f?.name}</span>
+                    <ArrowRight size={18}/>
+                    <img src={avatarUrl(to?.avatarSeed||'')} className="w-9 h-9 rounded-full" alt=""/>
+                    <span className="flex-1 text-sm font-medium">{to?.name}</span>
+                    <span className="text-brand-600 font-semibold">{formatNT(t.amount)}</span>
+                  </div>
+                );
+              })}
+            </section>
+          </main>
+        </AppShell>
+      );
+    };
+
+    // ---- Stats ----
+    const Stats = ({group, nav}) => {
+      const total = group.expenses.reduce((s,e)=>s+e.amount,0);
+      const cats = {};
+      group.expenses.forEach(e => cats[e.category] = (cats[e.category]||0) + e.amount);
+      const list = Object.entries(cats).map(([k,v])=>({k,v,...categoryMeta[k]}))
+                         .sort((a,b)=>b.v-a.v);
+      return (
+        <AppShell title="支出統計" onBack={()=>nav('home')}>
+          <main className="flex-1 overflow-y-auto bg-gray-50 pb-10">
+            <div className="m-4 p-4 bg-white rounded-2xl shadow-sm">
+              <p className="text-xs text-gray-500">總支出</p>
+              <p className="text-2xl font-bold text-brand-600 mt-1">{formatNT(total)}</p>
+            </div>
+            <section className="mx-4 p-4 bg-white rounded-2xl shadow-sm mb-4">
+              <h3 className="text-sm font-medium text-gray-700 mb-3">分類佔比</h3>
+              {/* 簡易橫條圖 */}
+              <div className="space-y-2">
+                {list.map(c => (
+                  <div key={c.k}>
+                    <div className="flex justify-between text-sm mb-1">
+                      <span>{c.emoji} {c.label}</span>
+                      <span className="font-medium">{formatNT(c.v)}</span>
+                    </div>
+                    <div className="w-full h-2 bg-gray-100 rounded-full overflow-hidden">
+                      <div className="h-full rounded-full" style={{
+                        width: `${(c.v/total)*100}%`, backgroundColor: c.color
+                      }}/>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          </main>
+        </AppShell>
+      );
+    };
+
+    // ---- Expense Editor ----
+    const ExpenseEditor = ({group, setGroup, expenseId, nav}) => {
+      const isNew = expenseId === 'new';
+      const editing = !isNew ? group.expenses.find(e=>e.id===expenseId) : null;
+      const [title, setTitle] = useState(editing?.title || '');
+      const [amount, setAmount] = useState(editing?.amount || 0);
+      const [category, setCategory] = useState(editing?.category || 'food');
+      const [payerId, setPayerId] = useState(editing?.payerId || group.members[0]?.id);
+      const [date, setDate] = useState(editing?.date || today);
+      const [note, setNote] = useState(editing?.note || '');
+      const [participantIds, setPids] = useState(editing?.shares.map(s=>s.memberId) || group.members.map(m=>m.id));
+
+      const each = participantIds.length>0 ? Math.round(amount/participantIds.length*100)/100 : 0;
+
+      const save = () => {
+        if (!title || !amount || participantIds.length===0) return alert('請填寫完整');
+        const shares = participantIds.map(id=>({memberId:id, amount:each}));
+        const payload = {title, amount:Number(amount), category, payerId, date, note, shares, splitMethod:'equal'};
+        if (isNew) setGroup({...group, expenses:[{id:uid(),...payload}, ...group.expenses]});
+        else setGroup({...group, expenses:group.expenses.map(e=>e.id===expenseId?{...e,...payload}:e)});
+        nav('home');
+      };
+      const del = () => {
+        if (!confirm('確定刪除？')) return;
+        setGroup({...group, expenses:group.expenses.filter(e=>e.id!==expenseId)});
+        nav('home');
+      };
+
+      return (
+        <AppShell title={isNew?'新增支出':'編輯支出'} onBack={()=>nav('home')}
+          right={!isNew && <button onClick={del} className="text-white"><Trash size={20}/></button>}>
+          <main className="flex-1 overflow-y-auto bg-gray-50 pb-24 no-scrollbar">
+            <div className="bg-white px-4 py-6 border-b">
+              <label className="text-xs text-gray-500">支出金額</label>
+              <div className="flex items-baseline gap-2 mt-1">
+                <span className="text-gray-400 text-2xl">NT$</span>
+                <input type="number" value={amount||''} onChange={e=>setAmount(e.target.value)} placeholder="0"
+                  className="flex-1 text-3xl font-semibold focus:outline-none placeholder-gray-300"/>
+              </div>
+            </div>
+            <div className="bg-white px-4 py-3 border-b mt-2">
+              <label className="text-xs text-gray-500">支出名稱</label>
+              <input value={title} onChange={e=>setTitle(e.target.value)} placeholder="例如：晚餐"
+                className="w-full text-base focus:outline-none mt-1"/>
+            </div>
+            <div className="bg-white px-4 py-3 border-b">
+              <label className="text-xs text-gray-500">分類</label>
+              <div className="flex gap-2 mt-2 overflow-x-auto no-scrollbar">
+                {Object.keys(categoryMeta).map(k => {
+                  const active = category===k; const meta = categoryMeta[k];
+                  return (
+                    <button key={k} onClick={()=>setCategory(k)}
+                      className={`flex flex-col items-center gap-1 px-3 py-2 rounded-xl shrink-0 border ${
+                        active?'border-brand-400 bg-brand-50':'border-gray-200 bg-white'}`}>
+                      <span className="text-xl">{meta.emoji}</span>
+                      <span className={`text-xs ${active?'text-brand-700':'text-gray-600'}`}>{meta.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            <div className="bg-white px-4 py-3 border-b">
+              <div className="flex gap-3">
+                <div className="flex-1">
+                  <label className="text-xs text-gray-500">日期</label>
+                  <input type="date" value={date} onChange={e=>setDate(e.target.value)}
+                    className="w-full mt-1 text-sm focus:outline-none"/>
+                </div>
+                <div className="flex-1">
+                  <label className="text-xs text-gray-500">付款人</label>
+                  <select value={payerId} onChange={e=>setPayerId(e.target.value)}
+                    className="w-full mt-1 text-sm focus:outline-none bg-transparent">
+                    {group.members.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
+                  </select>
+                </div>
+              </div>
+            </div>
+            <div className="bg-white px-4 py-3 border-b mt-2">
+              <label className="text-xs text-gray-500">分帳人（均分）</label>
+              <div className="mt-2 divide-y divide-gray-100">
+                {group.members.map(m => {
+                  const checked = participantIds.includes(m.id);
+                  return (
+                    <label key={m.id} className="flex items-center gap-3 py-2 cursor-pointer">
+                      <input type="checkbox" checked={checked} className="w-4 h-4 accent-brand-500"
+                        onChange={e => setPids(e.target.checked
+                          ? [...participantIds, m.id]
+                          : participantIds.filter(x=>x!==m.id))}/>
+                      <img src={avatarUrl(m.avatarSeed)} className="w-8 h-8 rounded-full" alt=""/>
+                      <span className="flex-1 text-sm">{m.name}</span>
+                      {checked && <span className="text-sm text-brand-600">{formatNT(each)}</span>}
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+            <div className="bg-white px-4 py-3 border-b mt-2">
+              <label className="text-xs text-gray-500">備註</label>
+              <textarea value={note} onChange={e=>setNote(e.target.value)} rows={2}
+                className="w-full mt-1 text-sm focus:outline-none resize-none"/>
+            </div>
+          </main>
+          <div className="absolute bottom-0 left-0 right-0 p-3 bg-white border-t">
+            <button onClick={save}
+              className="w-full bg-brand-500 text-white py-3 rounded-xl font-medium hover:bg-brand-600">
+              {isNew?'儲存':'更新'}
+            </button>
+          </div>
+        </AppShell>
+      );
+    };
+
+    // ---- Search / Settings 簡化版 ----
+    const SearchPage = ({group, nav}) => {
+      const [q, setQ] = useState('');
+      const list = q ? group.expenses.filter(e=>e.title.toLowerCase().includes(q.toLowerCase())) : [];
+      return (
+        <AppShell title="搜尋支出" onBack={()=>nav('home')}>
+          <div className="p-4 bg-white border-b">
+            <div className="flex items-center gap-2 bg-gray-100 rounded-full px-4 py-2">
+              <SearchI size={18}/>
+              <input autoFocus value={q} onChange={e=>setQ(e.target.value)} placeholder="輸入名稱..."
+                className="flex-1 bg-transparent focus:outline-none text-sm"/>
+            </div>
+          </div>
+          <div className="bg-white">
+            {q==='' ? <div className="text-center py-16 text-gray-400 text-sm">輸入關鍵字搜尋支出</div>
+            : list.length===0 ? <div className="text-center py-16 text-gray-400 text-sm">找不到「{q}」</div>
+            : list.map(e => (
+              <div key={e.id} className="px-4 py-3 border-b">
+                <div className="flex justify-between">
+                  <span>{e.title}</span>
+                  <span className="text-brand-600 font-medium">{formatNT(e.amount)}</span>
+                </div>
+              </div>
+            ))}
+          </div>
+        </AppShell>
+      );
+    };
+
+    const SettingsPage = ({group, setGroup, nav}) => (
+      <AppShell title="群組設定" onBack={()=>nav('home')}>
+        <main className="flex-1 overflow-y-auto bg-gray-50">
+          <section className="mt-3 bg-white p-4">
+            <label className="text-xs text-gray-500">群組名稱</label>
+            <input defaultValue={group.name} onBlur={e=>setGroup({...group,name:e.target.value})}
+              className="w-full mt-1 border-b border-gray-200 focus:outline-none focus:border-brand-400 text-base py-2"/>
+          </section>
+          <section className="mt-3 bg-white p-4">
+            <label className="text-xs text-gray-500">群組公告</label>
+            <textarea defaultValue={group.announcement} onBlur={e=>setGroup({...group,announcement:e.target.value})} rows={3}
+              className="w-full mt-1 border border-gray-200 rounded-lg p-2 text-sm focus:outline-none"/>
+          </section>
+          <section className="mt-3 bg-white p-4">
+            <button onClick={()=>{
+              if(confirm('確定重置為預設範例資料？')){
+                localStorage.removeItem(STORAGE_KEY);
+                setGroup(defaultGroup);
+              }
+            }}
+            className="w-full text-rose-500 border border-rose-200 rounded-lg py-3 hover:bg-rose-50">
+              重置所有資料
+            </button>
+          </section>
+          <section className="mt-3 bg-white p-4 text-xs text-gray-500">
+            <p>💰 MoneySplit 預覽版。資料儲存於瀏覽器的 localStorage（key: <code>moneysplit:v1</code>），重整不會掉。</p>
+          </section>
+        </main>
+      </AppShell>
+    );
+
+    // ---- Main App ----
+    const STORAGE_KEY = 'moneysplit:v1';
+    const defaultGroup = {
+      id:'g1', name:'週末出遊',
+      announcement:'點擊「設定」可以修改群組名稱與公告！',
+      members: initMembers, expenses: initExpenses
+    };
+    const loadGroup = () => {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed?.group) return parsed.group;
+        }
+      } catch {}
+      return defaultGroup;
+    };
+
+    const App = () => {
+      const [page, setPage] = useState('home');
+      const [group, setGroup] = useState(loadGroup);
+
+      // 自動存檔 localStorage
+      useEffect(() => {
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify({group}));
+        } catch {}
+      }, [group]);
+
+      // handle "expense:xxx"
+      const [pageArg, setPageArg] = useState(null);
+      const nav = (target) => {
+        if (target.startsWith('expense:')) {
+          setPageArg(target.slice(8));
+          setPage('expense');
+        } else {
+          setPageArg(null);
+          setPage(target);
+        }
+      };
+
+      if (page==='members') return <Members group={group} setGroup={setGroup} nav={nav}/>;
+      if (page==='settlement') return <Settlement group={group} nav={nav}/>;
+      if (page==='stats') return <Stats group={group} nav={nav}/>;
+      if (page==='search') return <SearchPage group={group} nav={nav}/>;
+      if (page==='settings') return <SettingsPage group={group} setGroup={setGroup} nav={nav}/>;
+      if (page==='expense') return <ExpenseEditor group={group} setGroup={setGroup} expenseId={pageArg} nav={nav}/>;
+      return <Home group={group} nav={nav}/>;
+    };
+
+    ReactDOM.createRoot(document.getElementById('root')).render(<App/>);
+  </script>
+</body>
+</html>
